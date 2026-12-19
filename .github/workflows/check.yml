@@ -3,7 +3,8 @@ name: Check consulate appointments
 on:
   schedule:
     # Every 10 minutes, 24/7 (public repo: Actions minutes are free).
-    - cron: "*/10 * * * *"
+    # Offset from :00 because GitHub delays/drops runs at the top of the hour.
+    - cron: "3-59/10 * * * *"
     # Monthly keepalive: GitHub pauses scheduled workflows in public repos
     # after 60 days without activity.
     - cron: "0 12 1 * *"
