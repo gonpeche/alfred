@@ -1,0 +1,54 @@
+name: Check consulate appointments
+
+on:
+  schedule:
+    # Every 10 minutes, 24/7 (public repo: Actions minutes are free).
+    - cron: "*/10 * * * *"
+    # Monthly keepalive: GitHub pauses scheduled workflows in public repos
+    # after 60 days without activity.
+    - cron: "0 12 1 * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+
+      # Restore the last known status so alerts are sent only on changes.
+      - uses: actions/cache/restore@v4
+        with:
+          path: state.txt
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Check page
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: bash check.sh
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: state.txt
+          key: state-${{ github.run_id }}
+
+  keepalive:
+    if: github.event.schedule == '0 12 1 * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push empty commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "chore: keepalive"
+          git push
