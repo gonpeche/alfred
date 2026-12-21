@@ -48,6 +48,37 @@ jobs:
           path: state.txt
           key: state-${{ github.run_id }}
 
+  # Alerts if cron-job.org stops dispatching (expired token, service down).
+  # Runs only from GitHub's own schedule, so it does not depend on that trigger.
+  watchdog:
+    if: github.event_name == 'schedule' && github.event.schedule != '0 12 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: watchdog.txt
+          key: watchdog-${{ github.run_id }}
+          restore-keys: watchdog-
+
+      - name: Check external trigger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: bash watchdog.sh
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: watchdog.txt
+          key: watchdog-${{ github.run_id }}
+
   keepalive:
     if: github.event.schedule == '0 12 1 * *'
     runs-on: ubuntu-latest
