@@ -17,11 +17,16 @@
 #   CHROME       Chrome/Chromium binary for screenshots (auto-detected)
 #
 # Output: writes the current status (closed | open | error) to $STATE_FILE.
+# An unrecognized page (e.g. an anti-bot challenge) leaves it unchanged.
 set -euo pipefail
 
 URL="https://www.cgeonline.com.ar/tramites/citas/varios/cita-varios.html?t=4"
 BASE_HREF="https://www.cgeonline.com.ar/tramites/citas/varios/"
 CLOSED_MARKER="no hay citas disponibles"
+# Title/heading of the real appointment page (accent-free prefix on purpose).
+PAGE_MARKER="Solicitar cita para alta en matr"
+ATTEMPTS="${ATTEMPTS:-3}"
+RETRY_DELAY="${RETRY_DELAY:-15}"
 STATE_FILE="${STATE_FILE:-state.txt}"
 EVIDENCE_DIR="${EVIDENCE_DIR:-evidence}"
 
@@ -80,12 +85,19 @@ screenshot() {
     return 1
   fi
   dir="$(cd "$(dirname "$html_file")" && pwd)"
-  perl -pe "s|<head([^>]*)>|<head\$1><base href=\"${BASE_HREF}\">|i" \
+  # Scripts are stripped: the page content is static HTML, and scripts (e.g.
+  # an auto-reload) would make the render differ from what was downloaded.
+  # (Chrome's scriptEnabled=false setting breaks headless screenshots.)
+  perl -0pe "s|<script\b.*?</script>||gis; s|<head([^>]*)>|<head\$1><base href=\"${BASE_HREF}\">|i" \
     "$html_file" > "$dir/render.html"
-  "$chrome" --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
-    --window-size=1280,1800 --virtual-time-budget=5000 \
-    --screenshot="$png_file" "file://$dir/render.html" >/dev/null 2>&1 \
-    && [[ -s "$png_file" ]]
+  if ! "$chrome" --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
+    --window-size=1280,1800 --virtual-time-budget=3000 \
+    --screenshot="$png_file" "file://$dir/render.html" >/dev/null 2>"$dir/chrome.log" \
+    || [[ ! -s "$png_file" ]]; then
+    echo "warning: screenshot failed, see $dir/chrome.log" >&2
+    tail -5 "$dir/chrome.log" >&2 || true
+    return 1
+  fi
 }
 
 # Text of the page's alert boxes, to quote it in the Telegram message.
@@ -103,21 +115,48 @@ fetch_page() {
   fi
 }
 
-status="error"
-if html="$(fetch_page "$@" 2>/dev/null)" && [[ -n "$html" ]]; then
-  if grep -qi "$CLOSED_MARKER" <<<"$html"; then
-    status="closed"
-  elif grep -qi "cgeonline\|consulado" <<<"$html"; then
-    status="open"
+# closed  : the real page, showing the "no appointments" message
+# open    : the real page, without that message
+# unknown : anything else (anti-bot "One moment, please..." challenge,
+#           maintenance page...). Never treated as open.
+# error   : the page could not be downloaded at all
+classify() {
+  local html="$1"
+  if [[ -z "$html" ]]; then
+    echo "error"
+  elif ! grep -qi "$PAGE_MARKER" <<<"$html"; then
+    echo "unknown"
+  elif grep -qi "$CLOSED_MARKER" <<<"$html"; then
+    echo "closed"
+  else
+    echo "open"
   fi
-fi
+}
+
+# The anti-bot challenge is intermittent: retry a few times before giving up.
+status="error"
+html=""
+for attempt in $(seq 1 "$ATTEMPTS"); do
+  html="$(fetch_page "$@" 2>/dev/null || true)"
+  status="$(classify "$html")"
+  [[ "$status" == "open" || "$status" == "closed" ]] && break
+  echo "attempt $attempt: got '$status' page" >&2
+  [[ $# -eq 0 && $attempt -lt $ATTEMPTS ]] && sleep "$RETRY_DELAY"
+done
 
 previous="$(cat "$STATE_FILE" 2>/dev/null || echo "closed")"
 echo "status=$status previous=$previous"
 
-if [[ "$status" == "open" ]]; then
+if [[ "$status" == "open" || "$status" == "unknown" ]]; then
   mkdir -p "$EVIDENCE_DIR"
   printf '%s' "$html" > "$EVIDENCE_DIR/page.html"
+fi
+
+# An unreadable page says nothing about availability: keep the last known
+# status so the next real reading is compared against it.
+if [[ "$status" == "unknown" ]]; then
+  echo "page not recognized, keeping status '$previous' (saved to $EVIDENCE_DIR/page.html)"
+  exit 0
 fi
 
 # Notify only on transitions, so the same alert is not repeated every run.
